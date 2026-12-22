@@ -1,0 +1,13 @@
+{
+  "name": "fc27-sprint-lab",
+  "version": "1.0.0",
+  "description": "Look up FC27 players (playstyles, height, weight, stats) and simulate their sprint curves over time and distance.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

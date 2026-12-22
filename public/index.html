@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b0f14">
+  <title>FC27 Sprint Lab</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">⚡</span>
+      <div>
+        <h1>FC27 Sprint Lab</h1>
+        <p class="tagline">Live FC 27 Cards · FUT.GG / FUTBIN Links · Chem Styles · Real Pitch Sim</p>
+      </div>
+    </div>
+    <form id="search-form" class="search" role="search">
+      <label for="search-input" class="visually-hidden">Paste FUT.GG / FUTBIN link or search FC 27 player</label>
+      <input id="search-input" type="search" placeholder="Paste FUT.GG / FUTBIN URL or search FC 27 player… e.g. Mbappé" autocomplete="off" required>
+      <button type="submit" class="btn primary">Load</button>
+      <button type="button" class="btn ghost" id="custom-btn">+ Custom</button>
+    </form>
+  </header>
+
+  <main>
+    <section id="results-section" class="panel" hidden>
+      <div class="panel-head">
+        <h2>Results</h2>
+        <button type="button" class="btn ghost small" id="close-results">Close</button>
+      </div>
+      <p id="results-status" class="muted" role="status"></p>
+      <ul id="results" class="results"></ul>
+    </section>
+
+    <section class="panel squad-panel">
+      <div class="panel-head">
+        <h2>Compare <span class="muted small" id="squad-count"></span></h2>
+        <span class="muted small">Up to 5 players · click a chip to view details</span>
+      </div>
+      <ul id="squad" class="squad"></ul>
+      <p id="squad-empty" class="muted">Search for a player and press <strong>Add</strong> to start plotting sprint curves.</p>
+    </section>
+
+    <div class="layout">
+      <section class="panel" id="detail-panel" aria-live="polite">
+        <p class="muted">No player selected.</p>
+      </section>
+
+      <section class="panel charts-panel">
+        <div class="panel-head">
+          <h2>Sprint simulation</h2>
+        </div>
+        <fieldset class="controls">
+          <legend class="visually-hidden">Simulation settings</legend>
+          <label class="toggle"><input type="checkbox" id="opt-ball" checked> With ball (Dribbling + Rapid)</label>
+          <label class="toggle"><input type="checkbox" id="opt-weight"> Weight/height note (measured 0% effect)</label>
+          <label class="range">Distance <input type="range" id="opt-dist" min="10" max="100" step="5" value="50"> <output id="opt-dist-out">50 m</output></label>
+        </fieldset>
+
+        <div class="charts">
+          <figure class="chart-card">
+            <figcaption>Speed over distance <span class="muted">(km/h vs m)</span></figcaption>
+            <div class="chart" id="chart-vd"></div>
+          </figure>
+          <figure class="chart-card">
+            <figcaption>Speed over time <span class="muted">(km/h vs s)</span></figcaption>
+            <div class="chart" id="chart-vt"></div>
+          </figure>
+          <figure class="chart-card">
+            <figcaption>Distance over time <span class="muted">(m vs s)</span></figcaption>
+            <div class="chart" id="chart-dt"></div>
+          </figure>
+          <figure class="chart-card">
+            <figcaption>Gap to leader over distance <span class="muted">(s behind vs m)</span></figcaption>
+            <div class="chart" id="chart-gap"></div>
+          </figure>
+        </div>
+
+        <h3>Split times</h3>
+        <div class="table-wrap">
+          <table class="splits" id="splits"></table>
+        </div>
+
+        <h3>Live football pitch simulation</h3>
+        <div id="pitch-sim" class="pitch-sim">
+          <div class="pitch-bar">
+            <label class="small">Scenario
+              <select id="pitch-scenario">
+                <option value="counter" selected>Counter-attack: Halfway → 18-yd box (36 m)</option>
+                <option value="boxchase">Through-ball chase: 18-yd box → Goal line (16.5 m)</option>
+                <option value="half">Breakaway: Goal line → Halfway line (52.5 m)</option>
+                <option value="full">Full-pitch counter: Goal line → Opp. 18-yd (88.5 m)</option>
+              </select>
+            </label>
+            <label class="small">Speed
+              <select id="pitch-speed">
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+              </select>
+            </label>
+            <button type="button" class="btn primary small" id="pitch-play">▶ Play</button>
+            <button type="button" class="btn ghost small" id="pitch-replay">↺ Replay</button>
+            <span id="pitch-clock" class="pitch-clock">0.00s / 5.00s</span>
+          </div>
+          <canvas id="pitch-canvas" class="pitch-canvas"></canvas>
+          <label class="pitch-scrub-row">
+            <span class="muted small">Timeline</span>
+            <input type="range" id="pitch-scrub" min="0" max="5" step="0.02" value="0">
+          </label>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot muted small">
+    Live FC 27 Ultimate Team card data (on-demand, no local database). Sprint engine calibrated from 27 real FC 27 60fps
+    Kick-Off runs (T01–T20 on-ball &amp; off-ball, ±0.36 km/h top-speed RMS). Not affiliated with EA.
+  </footer>
+
+  <dialog id="custom-dialog" closedby="any" aria-labelledby="custom-title">
+    <form method="dialog" id="custom-form">
+      <h1 id="custom-title">Custom player</h1>
+      <div class="form-grid">
+        <label>Name <input name="name" required value="My Player" autofocus></label>
+        <label>Position <input name="position" value="ST" maxlength="4"></label>
+        <label>Height (cm) <input name="height" type="number" min="150" max="210" value="180" required></label>
+        <label>Weight (kg) <input name="weight" type="number" min="50" max="110" value="75" required></label>
+        <label>Acceleration <input name="acceleration" type="number" min="1" max="99" value="85" required></label>
+        <label>Sprint Speed <input name="sprintSpeed" type="number" min="1" max="99" value="85" required></label>
+        <label>Agility <input name="agility" type="number" min="1" max="99" value="80" required></label>
+        <label>Strength <input name="strength" type="number" min="1" max="99" value="70" required></label>
+        <label>Dribbling <input name="dribbling" type="number" min="1" max="99" value="80" required></label>
+        <label>Balance <input name="balance" type="number" min="1" max="99" value="80"></label>
+      </div>
+      <fieldset class="ps-pick">
+        <legend>Sprint PlayStyles</legend>
+        <label><input type="radio" name="qs" value="0" checked> No Quick Step</label>
+        <label><input type="radio" name="qs" value="1"> Quick Step</label>
+        <label><input type="radio" name="qs" value="2"> Quick Step+</label>
+        <label><input type="radio" name="rapid" value="0" checked> No Rapid</label>
+        <label><input type="radio" name="rapid" value="1"> Rapid</label>
+        <label><input type="radio" name="rapid" value="2"> Rapid+</label>
+      </fieldset>
+      <div class="dialog-actions">
+        <button value="cancel" formnovalidate class="btn ghost">Cancel</button>
+        <button value="add" class="btn primary">Add to comparison</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
