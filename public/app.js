@@ -1,6 +1,6 @@
 import { ACCEL_TYPES, getAccelerate, simulate, sprintParams, timeAtDistance, interpolate, msToKmh } from './sim.js';
 import { applyChem, BODY_TYPE_OPTIONS, CHEM_STYLES } from './chem.js';
-import { getPlayerById, resolveQuery } from './api.js';
+import { applyEvos, getEvolutions, getPlayerById, resolveQuery } from './api.js';
 import { lineChart } from './chart.js';
 import { createPitchSim } from './pitch.js';
 
@@ -41,6 +41,8 @@ const state = {
 };
 
 let pitchSim = null;
+let allEvos = [];
+let lastWasEvoLink = false;
 
 function save() {
   localStorage.setItem(STORE_KEY, JSON.stringify({ squad: state.squad, selected: state.selected, opts: state.opts }));
@@ -50,7 +52,7 @@ function load() {
     const data = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
     if (!data) return;
     state.squad = (data.squad || []).map((e) => ({
-      chemStyle: 'NONE', chem: 3, bodyTypeOverride: '', accelOverride: '', ...e,
+      chemStyle: 'NONE', chem: 3, bodyTypeOverride: '', accelOverride: '', evos: [], manualEvo: null, showManualEvo: false, ...e,
     }));
     state.selected = data.selected || null;
     Object.assign(state.opts, data.opts || {});
@@ -59,14 +61,17 @@ function load() {
 
 const nextColor = () => COLORS.find((c) => !state.squad.some((e) => e.color === c)) || COLORS[0];
 const inSquad = (key) => state.squad.find((e) => keyOf(e.player) === key);
-const effectiveOf = (e) => applyChem(e.player, e.chemStyle || 'NONE', e.chem ?? 3, e.bodyTypeOverride || '');
+const effectiveOf = (e) => {
+  const evolved = applyEvos(e.player, e.evos || [], e.manualEvo || null);
+  return applyChem(evolved, e.chemStyle || 'NONE', e.chem ?? 3, e.bodyTypeOverride || '');
+};
 
 async function ensureFullPlayer(p) {
   if (p.hasFullStats || p.source === 'custom') return p;
   return getPlayerById(p.id);
 }
 
-async function addToSquad(rawPlayer) {
+async function addToSquad(rawPlayer, openEvo = false) {
   if (inSquad(keyOf(rawPlayer))) return select(keyOf(rawPlayer));
   if (state.squad.length >= MAX_SQUAD) {
     alert(`You can compare up to ${MAX_SQUAD} players. Remove one first.`);
@@ -74,7 +79,10 @@ async function addToSquad(rawPlayer) {
   }
   try {
     const player = await ensureFullPlayer(rawPlayer);
-    state.squad.push({ player, color: nextColor(), accelOverride: '', chemStyle: 'NONE', chem: 3, bodyTypeOverride: '' });
+    state.squad.push({
+      player, color: nextColor(), accelOverride: '', chemStyle: 'NONE', chem: 3,
+      bodyTypeOverride: '', evos: [], manualEvo: null, showManualEvo: openEvo,
+    });
     state.preview = null;
     state.selected = keyOf(player);
     save();
@@ -108,9 +116,10 @@ async function resolveInput(q) {
   $('#results').replaceChildren();
   try {
     const data = await resolveQuery(q, 20);
+    lastWasEvoLink = Boolean(data.isEvoLink);
     if (data.exact && data.player) {
       section.hidden = true;
-      await addToSquad(data.player);
+      await addToSquad(data.player, lastWasEvoLink);
       return;
     }
     state.results = data.players || [];
@@ -149,7 +158,7 @@ function renderResults() {
       renderDetail();
       $('#detail-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-    li.querySelector('[data-add]').addEventListener('click', () => addToSquad(p));
+    li.querySelector('[data-add]').addEventListener('click', () => addToSquad(p, lastWasEvoLink));
     return li;
   }));
 }
@@ -217,6 +226,12 @@ function renderDetail() {
   const bodyOptions = BODY_TYPE_OPTIONS.map((b) =>
     `<option value="${esc(b)}" ${(entry?.bodyTypeOverride || '') === b ? 'selected' : ''}>${esc(b)}</option>`).join('');
 
+  const evoOptions = allEvos.map((ev) =>
+    `<option value="${ev.id}">${esc(ev.name)}${ev.expired ? ' (expired)' : ''}</option>`).join('');
+  const m = entry?.manualEvo || {};
+  const evoChipsHtml = (entry?.evos || []).map((ev, idx) =>
+    `<span class="evo-chip">${esc(ev.name)} <button type="button" data-rm-evo="${idx}" aria-label="Remove ${esc(ev.name)}">✕</button></span>`).join('');
+
   const chemLvl = entry?.chem ?? 3;
   panel.style.setProperty('--c', color);
   panel.innerHTML = `
@@ -240,6 +255,43 @@ function renderDetail() {
       <div class="fact"><span>Weak foot</span><b>${stars(p.weakFoot)}</b></div>
     </div>
     ${entry ? `
+    <div class="evo-box">
+      <div class="evo-head">
+        <strong>⚡ Evolutions</strong>
+        <button type="button" class="btn ghost small" id="toggle-manual-evo">${entry.showManualEvo ? 'Hide custom Evo' : '✏️ Custom Evo stats'}</button>
+      </div>
+      <div class="evo-row">
+        <select id="evo-select"><option value="">+ Apply live FC 27 Evolution…</option>${evoOptions}</select>
+        <button type="button" class="btn primary small" id="evo-add">Add</button>
+      </div>
+      ${evoChipsHtml ? `<div class="evo-chips">${evoChipsHtml}</div>` : ''}
+      ${entry.showManualEvo ? `
+      <div class="evo-manual">
+        <label>ACC <input type="number" min="1" max="99" data-mevo="acceleration" value="${m.acceleration ?? ''}" placeholder="${p.stats.acceleration}"></label>
+        <label>SPD <input type="number" min="1" max="99" data-mevo="sprintSpeed" value="${m.sprintSpeed ?? ''}" placeholder="${p.stats.sprintSpeed}"></label>
+        <label>AGI <input type="number" min="1" max="99" data-mevo="agility" value="${m.agility ?? ''}" placeholder="${p.stats.agility}"></label>
+        <label>STR <input type="number" min="1" max="99" data-mevo="strength" value="${m.strength ?? ''}" placeholder="${p.stats.strength}"></label>
+        <label>DRI <input type="number" min="1" max="99" data-mevo="dribbling" value="${m.dribbling ?? ''}" placeholder="${p.stats.dribbling}"></label>
+        <label>BC <input type="number" min="1" max="99" data-mevo="ballControl" value="${m.ballControl ?? ''}" placeholder="${p.stats.ballControl}"></label>
+        <label>Quick Step
+          <select data-mevo="qs">
+            <option value="" ${m.qs == null || m.qs === '' ? 'selected' : ''}>Card default</option>
+            <option value="0" ${String(m.qs) === '0' ? 'selected' : ''}>None</option>
+            <option value="1" ${String(m.qs) === '1' ? 'selected' : ''}>Quick Step</option>
+            <option value="2" ${String(m.qs) === '2' ? 'selected' : ''}>Quick Step+</option>
+          </select>
+        </label>
+        <label>Rapid
+          <select data-mevo="rapid">
+            <option value="" ${m.rapid == null || m.rapid === '' ? 'selected' : ''}>Card default</option>
+            <option value="0" ${String(m.rapid) === '0' ? 'selected' : ''}>None</option>
+            <option value="1" ${String(m.rapid) === '1' ? 'selected' : ''}>Rapid</option>
+            <option value="2" ${String(m.rapid) === '2' ? 'selected' : ''}>Rapid+</option>
+          </select>
+        </label>
+        <div style="display:flex;align-items:end"><button type="button" class="btn ghost small" id="clear-mevo" style="width:100%">Reset</button></div>
+      </div>` : ''}
+    </div>
     <div class="chem-box">
       <label>Chemistry Style
         <select id="chem-style">${chemOptions}</select>
@@ -300,6 +352,31 @@ function renderDetail() {
     const bodySel = panel.querySelector('#body-override');
     bodySel.addEventListener('change', () => {
       entry.bodyTypeOverride = bodySel.value;
+      save(); renderAll();
+    });
+
+    // Evolution controls
+    panel.querySelector('#evo-add')?.addEventListener('click', () => {
+      const id = Number(panel.querySelector('#evo-select').value);
+      const ev = allEvos.find((x) => x.id === id);
+      if (!ev) return;
+      entry.evos = [...(entry.evos || []), ev];
+      save(); renderAll();
+    });
+    panel.querySelectorAll('[data-rm-evo]').forEach((b) => b.addEventListener('click', () => {
+      entry.evos.splice(Number(b.dataset.rmEvo), 1);
+      save(); renderAll();
+    }));
+    panel.querySelector('#toggle-manual-evo')?.addEventListener('click', () => {
+      entry.showManualEvo = !entry.showManualEvo;
+      save(); renderDetail();
+    });
+    panel.querySelectorAll('[data-mevo]').forEach((el) => el.addEventListener('change', () => {
+      entry.manualEvo = { ...(entry.manualEvo || {}), [el.dataset.mevo]: el.value };
+      save(); renderAll();
+    }));
+    panel.querySelector('#clear-mevo')?.addEventListener('click', () => {
+      entry.manualEvo = null;
       save(); renderAll();
     });
   }
@@ -465,6 +542,7 @@ function init() {
   });
   setupDialog();
   renderAll();
+  getEvolutions().then((list) => { allEvos = list; renderDetail(); }).catch(() => {});
 
   // First visit: preload live FC 27 Mbappé & Haaland
   if (!state.squad.length && !localStorage.getItem(`${STORE_KEY}:seeded`)) {

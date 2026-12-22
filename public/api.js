@@ -124,17 +124,19 @@ function normalizeSummary(p) {
 
 function parseInput(raw) {
   const s = raw.trim();
+  const isEvoLink = /evolutions?|evo-lab|_\d+/i.test(s);
   const futgg = /fut\.gg\/players\/(?:\d+-)?([^/?#]+)(?:\/\d+-(\d+))?/i.exec(s);
   if (futgg) {
-    if (futgg[2]) return { kind: 'id', id: Number(futgg[2]) };
-    return { kind: 'search', query: futgg[1].replace(/-/g, ' ') };
+    if (futgg[2]) return { kind: 'id', id: Number(futgg[2]), isEvoLink };
+    return { kind: 'search', query: futgg[1].replace(/-/g, ' '), isEvoLink };
   }
   const esbc = /easysbc\.io\/players\/(\d+)/i.exec(s);
-  if (esbc) return { kind: 'id', id: Number(esbc[1]) };
-  const futbin = /futbin\.com\/\d+\/player\/\d+\/([^/?#]+)/i.exec(s);
-  if (futbin) return { kind: 'search', query: decodeURIComponent(futbin[1]).replace(/[-_]+/g, ' '), from: 'futbin' };
-  if (/^\d{4,10}$/.test(s)) return { kind: 'id', id: Number(s) };
-  return { kind: 'search', query: s };
+  if (esbc) return { kind: 'id', id: Number(esbc[1]), isEvoLink };
+  // FUTBIN normal & Evo URLs: /27/player/12345/slug or /27/player/12345_102_205/slug
+  const futbin = /futbin\.com\/\d+\/player\/[\d_]+\/([^/?#]+)/i.exec(s);
+  if (futbin) return { kind: 'search', query: decodeURIComponent(futbin[1]).replace(/[-_]+/g, ' '), from: 'futbin', isEvoLink };
+  if (/^\d{4,10}$/.test(s)) return { kind: 'id', id: Number(s), isEvoLink: false };
+  return { kind: 'search', query: s, isEvoLink: false };
 }
 
 export async function getPlayerById(id) {
@@ -146,14 +148,96 @@ export async function resolveQuery(q, limit = 20) {
   const parsed = parseInput(q);
   if (parsed.kind === 'id') {
     const player = await getPlayerById(parsed.id);
-    return { exact: true, player, players: [player], total: 1 };
+    return { exact: true, player, players: [player], total: 1, isEvoLink: parsed.isEvoLink };
   }
   const json = await fetchJson(`${API_BASE}/players?search=${encodeURIComponent(parsed.query)}&limit=${limit}`);
   const players = (json.players || []).map(normalizeSummary);
+  const evoNote = parsed.isEvoLink
+    ? 'Evo link detected — pick the base card below, then apply the FC 27 Evo(s) or enter the evolved stats in the Evo box.'
+    : (parsed.from === 'futbin' ? 'FUTBIN link detected — pick the exact FC 27 card version below.' : '');
+  return { exact: false, total: players.length, players, note: evoNote, isEvoLink: parsed.isEvoLink };
+}
+
+// ---------------- Live FC 27 Evolutions ----------------
+const FACE_EXPANSION = {
+  pace: ['acceleration', 'sprintSpeed'],
+  shooting: ['positioning', 'finishing', 'shotPower', 'longShots', 'volleys', 'penalties'],
+  passing: ['vision', 'crossing', 'freeKickAccuracy', 'shortPassing', 'longPassing', 'curve'],
+  dribbling: ['agility', 'balance', 'reactions', 'ballControl', 'dribbling', 'composure'],
+  defending: ['interceptions', 'headingAccuracy', 'defensiveAwareness', 'standingTackle', 'slidingTackle'],
+  physical: ['jumping', 'stamina', 'strength', 'aggression'],
+};
+const KEY_MAP = { standingTackles: 'standingTackle', slidingTackles: 'slidingTackle' };
+
+export async function getEvolutions() {
+  const json = await fetchJson(`${API_BASE}/evolutions`);
+  return (json.evolutions || []).map((e) => ({
+    id: e.id,
+    name: e.name,
+    expired: Boolean(e.expired),
+    upgrades: (e.upgrades || []).flat(),
+  }));
+}
+
+/** Apply an ordered chain of FC 27 Evolutions + optional manual Evo overrides to a base player. */
+export function applyEvos(player, evos = [], manual = null) {
+  if (!evos.length && !manual) return player;
+  const stats = { ...(player.stats || {}) };
+  let overall = player.overall;
+  const psMap = new Map();
+  for (const ps of (player.playstyles || [])) {
+    const base = ps.label.replace(/\+$/, '').trim();
+    psMap.set(base, { ...ps, label: ps.plus ? `${base}+` : base });
+  }
+
+  const bump = (k, amount, cap) => {
+    const cur = stats[k];
+    if (cur == null) return;
+    const limit = cap != null ? cap : 99;
+    stats[k] = Math.max(cur, Math.min(limit, cur + amount));
+  };
+
+  for (const evo of evos) {
+    for (const u of (evo.upgrades || [])) {
+      if (u.type === 'playstyle') {
+        const base = (u.value || PLAYSTYLE_NAMES[u.id] || '').replace(/\+$/, '').trim();
+        if (!base) continue;
+        const prev = psMap.get(base);
+        const isPlus = Boolean(u.isPlus || prev?.plus);
+        psMap.set(base, { id: String(u.id ?? base), label: isPlus ? `${base}+` : base, plus: isPlus, description: '' });
+      } else if (u.type === 'generic' && u.amount) {
+        const key = KEY_MAP[u.key] || u.key;
+        if (key === 'overall' && overall != null) {
+          overall = Math.max(overall, Math.min(u.cap ?? 99, overall + u.amount));
+        } else if (FACE_EXPANSION[key]) {
+          for (const sub of FACE_EXPANSION[key]) bump(sub, u.amount, u.cap);
+        } else if (stats[key] != null) {
+          bump(key, u.amount, u.cap);
+        }
+      }
+    }
+  }
+
+  if (manual) {
+    for (const k of ['acceleration', 'sprintSpeed', 'agility', 'strength', 'dribbling', 'ballControl']) {
+      if (manual[k] != null && manual[k] !== '') stats[k] = Math.max(1, Math.min(99, Number(manual[k])));
+    }
+    const setPs = (base, lvl) => {
+      if (lvl === '' || lvl == null) return;
+      const n = Number(lvl);
+      if (n === 0) psMap.delete(base);
+      else psMap.set(base, { id: base, label: n === 2 ? `${base}+` : base, plus: n === 2, description: '' });
+    };
+    setPs('Quick Step', manual.qs);
+    setPs('Rapid', manual.rapid);
+  }
+
+  const hasEvo = evos.length > 0 || (manual && Object.values(manual).some((v) => v !== '' && v != null));
   return {
-    exact: false,
-    total: players.length,
-    players,
-    note: parsed.from === 'futbin' ? 'FUTBIN link detected — pick the exact FC 27 card version below.' : '',
+    ...player,
+    overall,
+    cardType: hasEvo ? 'Evolution' : player.cardType,
+    playstyles: [...psMap.values()],
+    stats,
   };
 }
